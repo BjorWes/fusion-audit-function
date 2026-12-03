@@ -43,7 +43,11 @@ TENANCY_NAMESPACE="${OCI_TENANCY_NAMESPACE:-<TENANCY_NAMESPACE>}"
 
 # --- Set Fn context -----------------------------------------------------------
 echo "==> Configuring Fn context for $ENV ($APP_NAME)"
-fn use context "$REGION" 2>/dev/null || fn create context "$REGION" --provider oracle && fn use context "$REGION"
+if ! fn list contexts | awk 'NR>1 {print ($1=="*") ? $2 : $1}' | grep -x "$REGION" >/dev/null; then
+  fn create context "$REGION" --provider oracle
+fi
+# "fn use context" exits non-zero when the context is already the current one.
+fn use context "$REGION" 2>/dev/null || true
 fn update context oracle.profile "$OCI_PROFILE"
 fn update context oracle.compartment-id "$COMPARTMENT_OCID"
 fn update context api-url "https://functions.${REGION}.oci.oraclecloud.com"
