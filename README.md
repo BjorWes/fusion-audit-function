@@ -59,6 +59,54 @@ The following environment variables are configured on the Functions Application:
 | `AUDIT_CONFIG_OBJECT`   | Audit config file name (e.g. `audit_config_dev.json`)                         |
 | `STATE_NAMESPACE`       | Object Storage namespace (auto-detected if empty)                             |
 
+### State and Time Window
+
+`getaudithistory` rejects time spans longer than 30 days. Each run therefore collects one window of at most
+7 days, starting at `last_run` (the last 14 days on the first run), and stores the end of the window as the new
+`last_run` – also when no data was found. If the function is behind, it catches up one window per run.
+If every API call fails (e.g. auth or outage), or publishing to Streaming fails, the state is not updated and the
+same window is retried on the next run.
+
+The window is sent with a time of day (`fromDate`/`toDate` as `yyyy-MM-dd HH:mm:ss`, `timeZone: UTC`), so each
+run only collects events since the previous run. Without `timeZone`, Fusion interprets the times in the pod's
+default time zone, and ISO format (`2026-05-01T10:00:00Z`) is not parsed correctly. The window ends 5 minutes
+before the invocation time, so audit rows written with a short delay are picked up by the next run.
+
+When catching up (window longer than 1 hour), the function first fetches the timestamp of every row with a
+lightweight call without attributes, and cuts the window at about 6000 rows. This prevents mass updates
+(e.g. tens of thousands of rows during a migration, ~1–3 KB per row with attributes) from exceeding the
+function's memory or timeout. Regular hourly runs skip this step.
+
+### Paging and Message Size
+
+In practice `getaudithistory` ignores `pageSize`/`pageNumber`: it returns all rows in a single response (also
+more than 1000), and requesting the next page returns the same data. The function therefore stops paging when
+the response has a different number of rows than `FUSION_PAGE_LIMIT`, when a page repeats the previous page,
+or after 50 pages.
+
+OCI Streaming allows at most 1 MiB per `PutMessages` request (and thus per message). Larger responses are split
+into several messages, each with a part of `data.auditData`, and get the fields `part` and `parts`
+(e.g. `1` of `4`). Small responses are sent as before, without these fields. Messages are sent in batches below
+1 MiB, and the write rate is kept below ~1 MB/s (the per-partition limit). Rejected messages (e.g. throttling)
+are logged with their error code and retried up to 5 times with increasing back-off.
+
+### Backfill and Manual Windows
+
+To collect older data, set `last_run` in `last_run.json` to the desired start time (UTC), e.g.
+`{"last_run": "2026-05-01T00:00:00Z"}`. The function then catches up over several runs.
+
+Alternatively, a specific window can be collected and published directly, without touching `last_run`, by
+passing it in the request body (UTC, max 30 days). Use short windows for periods with mass updates so each
+invocation stays within the 300 s timeout:
+
+```bash
+oci fn function invoke --function-id <FUNCTION_OCID> --file - --no-retry \
+  --body '{"from": "2026-05-01 18:00:00", "to": "2026-05-01 18:30:00"}'
+```
+
+An empty body (as sent by the scheduler) or a non-JSON body runs the normal state-based collection.
+Data that has already been sent is sent again, so the consumer should tolerate duplicates.
+
 ### Vault Secret Format
 
 The OCI Vault secret must contain JSON. For OAuth (recommended):
@@ -172,8 +220,9 @@ Content-Type: application/json
 {
   "product": "Ledger",
   "businessObjectType": "oracle.apps.financials.generalLedger.calendars.accounting.uiModel.view.PeriodStatusAuditVO",
-  "fromDate": "2026-05-01",
-  "toDate": "2026-05-19",
+  "fromDate": "2026-05-19 09:00:00",
+  "toDate": "2026-05-19 10:00:00",
+  "timeZone": "UTC",
   "pageSize": "1000",
   "pageNumber": "1"
 }
@@ -184,6 +233,9 @@ Content-Type: application/json
 **Optional parameters:** `pageSize`, `pageNumber`, `eventType`, `user`, `timeZone`,
 `includeAttributes`, `includeChildObjects`, `includeExtendedObjectIdentiferColumns`,
 `includeImpersonator`, `attributeDetailMode`
+
+`fromDate`/`toDate` accept `yyyy-MM-dd` or `yyyy-MM-dd HH:mm:ss`. A date-only `toDate` includes the whole day.
+The span may not exceed 30 days ("Time Span is more than 30 days").
 
 **Reference:** [Oracle Docs – fndAuditRESTService](https://docs.oracle.com/en/cloud/saas/applications-common/26b/farca/op-fscmrestapi-fndauditrestservice-audittrail-getaudithistory-post.html)
 
@@ -202,6 +254,15 @@ Arguments:
 ```bash
 fn invoke function fn-<project>-<env>-fusionaudit fusion-audit-collector
 ```
+
+Or with the OCI CLI, optionally with an explicit window (see [Backfill and Manual Windows](#backfill-and-manual-windows)):
+
+```bash
+oci fn function invoke --function-id <FUNCTION_OCID> --file - --no-retry --read-timeout 330 --body ""
+```
+
+Use `--no-retry`: the OCI CLI otherwise retries failed invocations automatically, which starts the
+same (possibly slow) collection several times.
 
 ## Testing the Audit Endpoint
 
