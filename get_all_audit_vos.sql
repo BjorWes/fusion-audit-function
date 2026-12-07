@@ -2,8 +2,9 @@
 -- Complete Audit VO Extraction with Product Mapping
 -- Uses only real WEBAPP names from FND_AUDIT_WEBAPP_AM
 -- Expected result: 94 rows (all enabled audit attributes, NO DUPLICATES)
+-- Column alias bo_type = businessObjectType (OTBI: max 15 chars)
 -- ============================================================================
- 
+
 WITH enabled_vos AS (
   SELECT DISTINCT a.VIEW_OBJECT
   FROM FND_AUDIT_ATTRIBUTES a
@@ -26,7 +27,7 @@ matched_webapp_token AS (
   -- PART 1: Direct match when WEBAPP token appears in VIEW_OBJECT
   SELECT DISTINCT
     wam.WEBAPP AS product,
-    v.VIEW_OBJECT AS businessObjectType,
+    v.VIEW_OBJECT AS bo_type,
     'MATCHED_WEBAPP_TOKEN' AS match_type
   FROM normalized_vos v
   JOIN FND_AUDIT_WEBAPP_AM wam
@@ -36,12 +37,12 @@ matched_webapp_token AS (
     )
 ),
 remaining_after_token AS (
-  SELECT v.*
+  SELECT v.VIEW_OBJECT, v.vo_stem, v.vo_family4
   FROM normalized_vos v
   WHERE NOT EXISTS (
     SELECT 1
     FROM matched_webapp_token m
-    WHERE m.businessObjectType = v.VIEW_OBJECT
+    WHERE m.bo_type = v.VIEW_OBJECT
   )
 ),
 webapp_module_stems AS (
@@ -59,7 +60,7 @@ webapp_module_stems AS (
     ) AS app_family4
   FROM FND_AUDIT_WEBAPP_AM wam
   WHERE wam.APPLICATION_MODULE IS NOT NULL
-    AND INSTR(LOWER(wam.APPLICATION_MODULE), '.applicationmodule.') > 0
+    AND LOWER(wam.APPLICATION_MODULE) LIKE '%.applicationmodule.%'
 ),
 stem_candidates AS (
   -- PART 2: Exact technical stem match (before .view vs before .applicationModule)
@@ -77,25 +78,25 @@ stem_candidates AS (
 matched_app_stem AS (
   SELECT
     WEBAPP AS product,
-    VIEW_OBJECT AS businessObjectType,
+    VIEW_OBJECT AS bo_type,
     'MATCHED_APP_MODULE_STEM' AS match_type
   FROM stem_candidates
   WHERE rn = 1
 ),
 remaining_after_stem AS (
-  SELECT r.*
+  SELECT r.VIEW_OBJECT, r.vo_stem, r.vo_family4
   FROM remaining_after_token r
   WHERE NOT EXISTS (
     SELECT 1
     FROM matched_app_stem m
-    WHERE m.businessObjectType = r.VIEW_OBJECT
+    WHERE m.bo_type = r.VIEW_OBJECT
   )
 ),
 unique_family_to_webapp AS (
   -- PART 3: Safe fallback only when family maps to exactly one WEBAPP
   SELECT
     s.app_family4,
-    MIN(s.WEBAPP) AS WEBAPP
+    MIN(s.WEBAPP) AS webapp
   FROM webapp_module_stems s
   WHERE s.app_family4 IS NOT NULL
   GROUP BY s.app_family4
@@ -103,8 +104,8 @@ unique_family_to_webapp AS (
 ),
 matched_unique_family AS (
   SELECT
-    f.WEBAPP AS product,
-    r.VIEW_OBJECT AS businessObjectType,
+    f.webapp AS product,
+    r.VIEW_OBJECT AS bo_type,
     'MATCHED_UNIQUE_MODULE_FAMILY' AS match_type
   FROM remaining_after_stem r
   JOIN unique_family_to_webapp f
@@ -114,31 +115,44 @@ unmapped_unmatched AS (
   -- Any leftovers need manual mapping.
   SELECT
     'UNMAPPED' AS product,
-    r.VIEW_OBJECT AS businessObjectType,
+    r.VIEW_OBJECT AS bo_type,
     'UNRESOLVED_NEEDS_MANUAL_MAPPING' AS match_type
   FROM remaining_after_stem r
   WHERE NOT EXISTS (
     SELECT 1
     FROM matched_unique_family m
-    WHERE m.businessObjectType = r.VIEW_OBJECT
+    WHERE m.bo_type = r.VIEW_OBJECT
   )
 )
-SELECT product, businessObjectType, match_type
+SELECT product, bo_type, match_type
 FROM matched_webapp_token
- 
+
 UNION ALL
- 
-SELECT product, businessObjectType, match_type
+
+SELECT product, bo_type, match_type
 FROM matched_app_stem
- 
+
 UNION ALL
- 
-SELECT product, businessObjectType, match_type
+
+SELECT product, bo_type, match_type
 FROM matched_unique_family
- 
+
 UNION ALL
- 
-SELECT product, businessObjectType, match_type
+
+SELECT product, bo_type, match_type
 FROM unmapped_unmatched
- 
+
 ORDER BY 1, 2;
+
+-- ============================================================================
+-- VERIFICATION QUERIES (run separately):
+-- ============================================================================
+
+-- Count duplicates (should be 0 for unique VOs):
+-- SELECT COUNT(*) - COUNT(DISTINCT bo_type) FROM (...the query above...);
+
+-- Count by product (check for balance):
+-- SELECT product, COUNT(*) FROM (...) GROUP BY product ORDER BY 1;
+
+-- Show only unresolved VOs that still need manual product mapping:
+-- SELECT * FROM (...) WHERE product = 'UNMAPPED' ORDER BY bo_type;

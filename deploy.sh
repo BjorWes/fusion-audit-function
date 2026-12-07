@@ -9,8 +9,10 @@
 #   - OCIR auth token (generate in OCI Console → User Settings → Auth Tokens)
 #
 # Usage:
-#   ./deploy.sh d <OCI_PROFILE>  # deploys to dev using a named OCI profile
-#   ./deploy.sh d                # deploys to dev using DEFAULT profile
+#   ./deploy.sh d <OCI_PROFILE>          # deploys to dev with version bump (default)
+#   ./deploy.sh d <OCI_PROFILE> bump     # explicit version bump
+#   ./deploy.sh d <OCI_PROFILE> no-bump  # deploy without version bump
+#   ./deploy.sh d                        # deploys to dev using DEFAULT profile and bump
 # -----------------------------------------------------------------------------
 set -euo pipefail
 
@@ -19,7 +21,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # --- Arguments ----------------------------------------------------------------
 ENV="${1:-d}"
 OCI_PROFILE="${2:-DEFAULT}"
+DEPLOY_MODE="${3:-bump}"
 OCI_OPTS=(--profile "$OCI_PROFILE")
+
+case "$DEPLOY_MODE" in
+  bump|no-bump)
+    ;;
+  *)
+    echo "ERROR: Unknown deploy mode '$DEPLOY_MODE'. Valid: bump, no-bump"
+    exit 1
+    ;;
+esac
 
 case "$ENV" in
   d)
@@ -40,6 +52,29 @@ esac
 REGION="${OCI_REGION:-<OCI_REGION>}"
 OCIR_DOMAIN="ocir.${REGION}.oci.oraclecloud.com"
 TENANCY_NAMESPACE="${OCI_TENANCY_NAMESPACE:-<TENANCY_NAMESPACE>}"
+
+ensure_docker() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "ERROR: docker command not found. Install Docker Desktop or Colima + docker CLI."
+    exit 1
+  fi
+
+  if docker info >/dev/null 2>&1; then
+    return 0
+  fi
+
+  if command -v colima >/dev/null 2>&1; then
+    echo "==> Docker daemon not available. Trying to start Colima..."
+    colima start
+  fi
+
+  if ! docker info >/dev/null 2>&1; then
+    echo "ERROR: Cannot connect to Docker daemon. Start Docker Desktop or run 'colima start' and retry."
+    exit 1
+  fi
+}
+
+ensure_docker
 
 # --- Set Fn context -----------------------------------------------------------
 echo "==> Configuring Fn context for $ENV ($APP_NAME)"
@@ -73,8 +108,12 @@ docker login "${OCIR_DOMAIN}" \
 unset AUTH_TOKEN
 
 # --- Deploy -------------------------------------------------------------------
-echo "==> Deploying function to app: $APP_NAME"
+echo "==> Deploying function to app: $APP_NAME (mode: $DEPLOY_MODE)"
 cd "$SCRIPT_DIR"
-fn deploy --app "$APP_NAME"
+if [[ "$DEPLOY_MODE" == "no-bump" ]]; then
+  fn deploy --app "$APP_NAME" --no-bump
+else
+  fn deploy --app "$APP_NAME"
+fi
 
 echo "==> Done. Function deployed to $APP_NAME ($ENV)"
