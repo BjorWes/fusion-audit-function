@@ -33,11 +33,11 @@ The following OCI resources must be created:
 
 > **Note:** The install commands below use `brew` (macOS). Adapt to your platform's package manager.
 
-| Tool          | Installation                                                             |
-|---------------|--------------------------------------------------------------------------|
-| OCI CLI       | `brew install oci-cli`                                                   |
-| Fn CLI        | `brew install fn`                                                        |
-| Docker        | Docker Desktop or Colima (`brew install colima && colima start`)         |
+| Tool          | Installation                                                              |
+|---------------|---------------------------------------------------------------------------|
+| OCI CLI       | `brew install oci-cli`                                                    |
+| Fn CLI        | `brew install fn`                                                         |
+| Docker        | Docker Desktop or Colima (`brew install colima && colima start`)          |
 | docker-buildx | `brew install docker-buildx` (for cross-platform builds on Apple Silicon) |
 
 ## Configuration
@@ -72,10 +72,10 @@ run only collects events since the previous run. Without `timeZone`, Fusion inte
 default time zone, and ISO format (`2026-05-01T10:00:00Z`) is not parsed correctly. The window ends 5 minutes
 before the invocation time, so audit rows written with a short delay are picked up by the next run.
 
-When catching up (window longer than 1 hour), the function first fetches the timestamp of every row with a
+When catching up (window longer than 2 hours), the function first fetches the timestamp of every row with a
 lightweight call without attributes, and cuts the window at about 6000 rows. This prevents mass updates
 (e.g. tens of thousands of rows during a migration, ~1–3 KB per row with attributes) from exceeding the
-function's memory or timeout. Regular hourly runs skip this step.
+function's memory or timeout. Regular hourly runs (windows of slightly over 1 hour) skip this step.
 
 ### Paging and Message Size
 
@@ -201,6 +201,11 @@ each row becomes a `{"product": "...", "businessObjectType": "..."}` entry.
 **Note:** Some View Objects do not match a WEBAPP by package name. In practice the `product` field
 in the API is not strictly validated – you can use a logical product name. Test with `test_audit_products.sh`.
 
+For a more complete mapping, use `get_all_audit_vos.sql`. It matches View Objects to WEBAPP names by package
+token, application module stem and module family, and marks the rest as `UNMAPPED` for manual mapping. It
+returns `PRODUCT`, `BO_TYPE` and `MATCH_TYPE`; `BO_TYPE` is the `businessObjectType`, shortened because OTBI
+limits column aliases to 15 characters. The query also runs as a BI Publisher data model.
+
 ### Audit Status Overview
 
 ```sql
@@ -242,12 +247,16 @@ The span may not exceed 30 days ("Time Span is more than 30 days").
 ## Deploy
 
 ```bash
-./deploy.sh d <OCI_PROFILE>
+./deploy.sh d <OCI_PROFILE> [bump|no-bump]
 ```
 
 Arguments:
 - `d` – environment (`d`, `t`, `yt`, `p`)
 - `<OCI_PROFILE>` – OCI CLI profile
+- `bump` (default) / `no-bump` – whether `fn deploy` bumps the version in `func.yaml`. Use `no-bump` when deploying
+  the same version to the next environment.
+
+The script checks that Docker is available and starts Colima if it is installed and not running.
 
 ### Manual Test
 
@@ -289,14 +298,15 @@ Use `test_audit_products.sh` to test which product names work:
 
 ## Files
 
-| File                     | Description                                        |
-|--------------------------|----------------------------------------------------|
-| `func.py`                | Function logic                                     |
-| `func.yaml`              | Fn definition (runtime, memory, timeout)           |
-| `requirements.txt`       | Python dependencies                                |
-| `deploy.sh`              | Deploy script for OCI Functions                    |
-| `audit_config_dev.json`  | Audit configuration for the dev environment (50 VOs) |
-| `test_audit_products.sh` | Helper script to test product/VO combinations      |
+| File                     | Description                                             |
+|--------------------------|---------------------------------------------------------|
+| `func.py`                | Function logic                                          |
+| `func.yaml`              | Fn definition (runtime, memory, timeout)                |
+| `requirements.txt`       | Python dependencies                                     |
+| `deploy.sh`              | Deploy script for OCI Functions                         |
+| `audit_config_dev.json`  | Audit configuration for the dev environment (50 VOs)    |
+| `test_audit_products.sh` | Helper script to test product/VO combinations           |
+| `get_all_audit_vos.sql`  | Query that lists enabled audit VOs with product mapping |
 
 ## IAM: Dynamic Groups and Policies
 

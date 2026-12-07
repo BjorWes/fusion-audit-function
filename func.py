@@ -38,8 +38,9 @@ INGEST_LAG = datetime.timedelta(minutes=5)
 FUSION_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 FUSION_TIME_ZONE = "UTC"
 # Backlog windows longer than SIZING_THRESHOLD are cut so they hold at most about BACKFILL_ROW_BUDGET
-# rows, so mass updates don't exceed memory/timeout in one run.
-SIZING_THRESHOLD = datetime.timedelta(hours=1)
+# rows, so mass updates don't exceed memory/timeout in one run. Hourly windows are slightly over 1 hour
+# (cold starts and retries shift the start time), so the threshold leaves room for that.
+SIZING_THRESHOLD = datetime.timedelta(hours=2)
 BACKFILL_ROW_BUDGET = 6000
 # getaudithistory may ignore pageNumber and return all rows each time, so paging needs a hard stop.
 MAX_PAGES_PER_TARGET = 50
@@ -139,7 +140,8 @@ def get_oauth_token(client_id: str, client_secret: str, token_url: str, scope: s
         timeout=30,
     )
     if not resp.ok:
-        raise RuntimeError(f"Token endpoint {resp.status_code}: {resp.text}")
+        logger.error("Token endpoint returned %d", resp.status_code)
+        raise RuntimeError(f"Token endpoint returned HTTP {resp.status_code}")
     return resp.json()["access_token"]
 
 
@@ -585,8 +587,7 @@ def handler(ctx: fdk_context.InvokeContext, data: io.BytesIO = None) -> fdk.resp
 
     except Exception as e:
         logger.exception("Function failed")
-        import traceback
         return fdk.response.Response(
-            ctx, response_data=json.dumps({"status": "error", "error": str(e), "traceback": traceback.format_exc()}),
+            ctx, response_data=json.dumps({"status": "error", "error": type(e).__name__}),
             headers={"Content-Type": "application/json"}, status_code=500,
         )
